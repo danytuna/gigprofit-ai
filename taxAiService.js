@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 
-const DEFAULT_MODEL = "gpt-4.1-mini";
+import { resolveOpenAIModel, isLuna } from "./openaiModelConfig.js";
 const REVIEW_STATUS = {
   PREPARING: "preparing",
   PROCESSING: "processing",
@@ -40,7 +40,7 @@ function buildTaxConfigFromEnv(env = process.env) {
     highConfidenceThreshold: Number(env.AI_TAX_HIGH_CONFIDENCE_THRESHOLD || 0.92),
     autoApplyEnabled: normalizeBool(env.AI_TAX_AUTO_APPLY_ENABLED, false),
     dailyRunLimit: clampInt(env.AI_TAX_DAILY_RUN_LIMIT, 1, 100, 3),
-    model: String(env.AI_TAX_MODEL || env.OPENAI_COPILOT_MODEL || DEFAULT_MODEL),
+    model: resolveOpenAIModel(env.AI_TAX_MODEL || env.OPENAI_COPILOT_MODEL),
     requestTimeoutMs: clampInt(env.AI_TAX_REQUEST_TIMEOUT_MS, 10000, 120000, 45000),
     webSearchEnabled: normalizeBool(env.AI_WEB_SEARCH_ENABLED, true),
   };
@@ -477,6 +477,7 @@ function normalizeModelName(model) {
 function getModelCapabilities(model) {
   const normalized = normalizeModelName(model);
   const supportsVerbosity =
+    normalized.startsWith("gpt-6") ||
     normalized.startsWith("gpt-5") ||
     normalized.startsWith("gpt-5-mini") ||
     normalized.startsWith("gpt-5-nano");
@@ -632,7 +633,7 @@ export function buildTaxReviewResponsesParams({ model, transactions, webSearchEn
       format: buildTaxSuggestionTextFormat(),
     },
     reasoning: capabilities.supportsReasoning
-      ? { effort: "medium" }
+      ? { effort: isLuna(model) ? "low" : "medium" }
       : undefined,
     tools: webSearchEnabled
       ? [{ type: "web_search", external_web_access: true, search_context_size: "low" }]

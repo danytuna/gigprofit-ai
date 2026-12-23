@@ -290,7 +290,7 @@ test("AI tax config defaults to safe production-oriented values", () => {
   assert.equal(config.highConfidenceThreshold, 0.92);
   assert.equal(config.autoApplyEnabled, false);
   assert.equal(config.dailyRunLimit, 3);
-  assert.equal(config.model, "gpt-4.1-mini");
+  assert.equal(config.model, "gpt-6-luna");
 });
 
 test("AI tax review request omits unsupported responses fields for gpt-4.1-mini", () => {

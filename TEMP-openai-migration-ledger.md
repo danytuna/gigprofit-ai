@@ -1,0 +1,43 @@
+# GigProfit OpenAI model retirement migration
+
+Date: 2026-12-23. Base: deployed commit `1f291f59053373c7b190620cee137e896460d2af` on `secure-plaid-production`. Scope approved by Dany: prepare compatibility changes and tests on an isolated branch, no production deploy until separately authorized. No real keys, user data, production configuration, or external API requests used.
+
+## Decisions and implementation
+
+OpenAI lists January 14, 2027 as shutdown for GPT-4o/4.1 and their mini variants; its recommended replacement is GPT-6 Luna. Luna supports text, images, Chat Completions, Responses, structured outputs, tool calling and web search. [Lifecycle](https://developers.openai.com/api/docs/deprecations) · [Model](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Reasoning](https://developers.openai.com/api/docs/guides/reasoning).
+
+| Workload | Previous | Candidate and validation |
+|---|---|---|
+| Radar /radar/recommend | gpt-4o-mini, Chat Completions | GPT-6 Luna, same API and messages, none reasoning; mocked explanation including unchanged zone metadata input. |
+| Legacy standalone Copilot helper | gpt-4o-mini | Same Chat Completions contract, Luna, none reasoning; mocked reply. Actual /ask uses Copilot router below. |
+| Copilot /ask and /ai conversations | gpt-4.1-mini default, Responses | Luna; low reasoning and low verbosity consistent with existing reasoning-model settings, same tools and previous_response_id. Pro-only access preserved; mock test calls a tool then returns response. |
+| Auto Scan /ai/order-scan | gpt-4.1-mini default, Responses | Luna with reasoning none to preserve 700 visible-output-token budget, same prompt and strict image extraction schema. Incomplete upstream responses refund usage. Auth UID now matches existing middleware (`req.auth.uid`); missing numbers remain null. Standard and Pro unlimited only with verified active subscription, Free capped at five, expired or unverified paid plan resolves to Free. Duplicate prevention/refund unchanged. |
+| Tax AI review | gpt-4.1-mini default, Responses parse | Luna, low effort for latency, same schema, validation, web lookup configuration and review safety; mock ambiguous synthetic merchant, amount and unconfirmed classification preserved. |
+
+Model selection: retain OpenAI and installed SDK 4.104.0. Existing explicit non-retiring overrides are preserved; recognized legacy model IDs and dated snapshots map to Luna at config resolution so stale environment defaults do not silently break. Runtime overrides (and their availability, including any already-retired GPT-5 variants) must be checked before deployment. Existing model variables in .env.example document independent defaults. No key or project changes. Published text-token prices per million are $0.10 input and $0.50 output on Standard processing; actual cost per task depends on reasoning, image input, web tools, retry behavior and usage. No measured live savings.
+
+## Other API capabilities assessed
+
+- Instruction files: no changes.
+- Chat Completions -> Responses: candidate supports both; preserve existing API boundaries for a narrowly scoped retirement fix. Optional separate Responses migration for Radar/standalone helper.
+- Streaming/WebSockets: no existing UI stream requirement; keep buffered HTTP workflows. No transport or retry architecture migration.
+- Privacy/residency: retention status and project region unverified; preserve existing settings and Copilot's response chaining. No new state/storage, caching retention, logging or region. Do not infer ZDR from code.
+- Processing tiers: keep existing Standard/default tier. Priority/Flex/Batch/Reserved are not required for this compatibility patch and may change cost or latency.
+- Prompt caching: no new cache keys with Luna; cache breakpoints/diagnostics, longer retention need workload measurement and privacy review. No cache policy changes.
+- State/instructions: keep existing local conversation store, system input messages, previous response IDs and function results. Stateless encrypted reasoning replay, assistant phases, all-turn context and compaction are optional architecture changes; not required for model retirement, no new persistence.
+- Reasoning and verbosity: explicit none for short bounded chat/scan; low reasoning for Copilot and Tax; low/medium verbosity as prior reasoning-model configuration; no summaries, user-visible preambles, or new reasoning storage. Sampling controls omitted for migrated Chat calls; existing response limits preserved.
+- Structured outputs and tools: preserve strict scan and tax schemas, existing function/web tool selection, calls and token-accounting behavior. No tool search, parallel execution, new built-in programs or tool interface redesign.
+- Baseline lock file lacked declared nodemailer; updated lock only to match manifest so npm ci works, no SDK upgrade.
+
+## Validation
+
+Tested offline using Node 24.24.0, npm 11.21.3, synthetic fixtures and mocked OpenAI/Firestore; real SDK request serialization intercepted at nativeFetch. npm ci --ignore-scripts and npm run lint passed, including separate node --check on new modules/tests. Focused: `node --test test/modelMigration.test.js test/orderScanMigration.test.js` — 7 passed, including authenticated HTTP scan route, six distinct requests per plan, duplicate, failed/incomplete/non-order refund, explicit vs summed legs and expired entitlement. Mocked image payload is not a visual recognition accuracy evaluation. Radar generation helper is exercised, not live map discovery. Tax review exercises real persistence logic, not real bank data.
+
+Full existing suite before changes: 46 passed, 17 failed of 63. After: 53 passed, 17 failed of 70; exact same failing test titles. Examples include free Copilot fixtures expecting Pro behavior, outdated reasoning expectation, Plaid auth error format, and Tax fixtures expecting older deterministic classification / review semantics. Left those tests unchanged except updating the expected default model. No new failing tests, but full suite is NOT green. Existing failing test assertions require separate review before release.
+
+## Rollout gates (not approved/performed)
+
+1. Review branch diff against secure-plaid-production and check actual configured model IDs/project access without exposing credentials. Confirm staging credentials and any testing cost; no live API calls performed here.
+2. In isolated staging with synthetic data: compare old/new model outputs, latency, per-success usage/cost; test Radar zone recommendations, real synthetic Lyft/DoorDash image fixtures (pay, pickup/trip vs total, non-order/refund, six scans per tier), Copilot function/web search and response history, Tax strict schema and no automatic applying. Confirm shipped client routes/contract and authentication.
+3. Resolve or disposition the 17 pre-existing failures without weakening auth/entitlements. Only then authorize production deployment; preserve current production commit and configuration, verify health and endpoint-specific synthetic smoke tests. Roll back if errors or regressions, noting retired models become unusable after shutdown. No production merge, PR preview environment or deploy was requested.
+
