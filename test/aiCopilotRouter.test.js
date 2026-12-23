@@ -145,7 +145,7 @@ test("processConversationAsk keeps success response shape compatible", async () 
     conversationId: conversation.id,
     question: "Hello there",
     appContext: {},
-    plan: "free",
+    plan: "pro",
     config,
     persist: true,
   });
@@ -157,12 +157,11 @@ test("processConversationAsk keeps success response shape compatible", async () 
   assert.equal(result.body.usedWebSearch, false);
   assert.equal(result.body.usedGigProfitContext, false);
   assert.deepEqual(result.body.toolNames, []);
-  assert.deepEqual(result.body.metadata, {
-    memoryUpdated: false,
-    usedWebSearch: false,
-    usedGigProfitContext: false,
-    toolNames: [],
-  });
+  assert.equal(result.body.metadata.memoryUpdated, false);
+  assert.equal(result.body.metadata.usedWebSearch, false);
+  assert.equal(result.body.metadata.usedGigProfitContext, false);
+  assert.deepEqual(result.body.metadata.toolNames, []);
+  assert.equal(result.body.metadata.webSearchQueriedAt, null);
 });
 
 test("processConversationAsk preserves tool names across Responses API tool turns", async () => {
@@ -211,7 +210,7 @@ test("processConversationAsk preserves tool names across Responses API tool turn
     appContext: {
       orders: [{ pay: 14, miles: 5, minutes: 18 }],
     },
-    plan: "free",
+    plan: "pro",
     config,
     persist: true,
   });
@@ -242,8 +241,8 @@ test("buildResponsesCreateParams includes reasoning and verbosity only for suppo
     previousResponseId: "resp_123",
   });
 
-  assert.deepEqual(params.reasoning, { effort: "medium" });
-  assert.deepEqual(params.text, { verbosity: "medium" });
+  assert.deepEqual(params.reasoning, { effort: "low" });
+  assert.deepEqual(params.text, { verbosity: "low" });
   assert.deepEqual(params.tools, [{ type: "function", name: "test_tool" }]);
   assert.equal(params.previous_response_id, "resp_123");
 });
@@ -277,7 +276,8 @@ test("legacy ask handler does not return technical errors to the client", async 
     body: {
       prompt: "top secret",
     },
-    auth: null,
+    auth: { uid: "user-a" },
+    subscription: { plan: "pro" },
   };
   const res = makeResponseRecorder();
 
@@ -315,7 +315,7 @@ test("unsupported_parameter 400 is not retried and logs only safe fields", async
     conversationId: conversation.id,
     question: "top secret prompt",
     appContext: {},
-    plan: "free",
+    plan: "pro",
     config,
     persist: true,
   });
@@ -376,7 +376,7 @@ test("transient AI transport errors are still retried", async () => {
     conversationId: conversation.id,
     question: "Need a retry",
     appContext: {},
-    plan: "free",
+    plan: "pro",
     config,
     persist: true,
   });
@@ -445,6 +445,7 @@ test("memory commands perform real memory operations", async () => {
     uid: "user-a",
     conversationId: conversation.id,
     question: "Remember that I drive in Charlotte",
+    plan: "pro",
     appContext: {},
     config,
     persist: true,
@@ -460,6 +461,7 @@ test("memory commands perform real memory operations", async () => {
     uid: "user-a",
     conversationId: conversation.id,
     question: "What do you remember about me?",
+    plan: "pro",
     appContext: {},
     config,
     persist: true,
@@ -474,6 +476,7 @@ test("memory commands perform real memory operations", async () => {
     uid: "user-a",
     conversationId: conversation.id,
     question: "Forget that Charlotte",
+    plan: "pro",
     appContext: {},
     config,
     persist: true,
@@ -510,7 +513,7 @@ test("history-disabled profiles do not persist new conversation messages", async
     conversationId: conversation.id,
     question: "How should I work tonight?",
     appContext: {},
-    plan: "free",
+    plan: "pro",
     config,
     persist: true,
   });
@@ -585,9 +588,15 @@ test("title generation produces a compact title instead of raw prompt dump", () 
 
 test("web search activates only when enabled and question is current", () => {
   assert.equal(shouldUseWebSearch({
-    question: "What events are happening tonight in Miami?",
+    question: "Search the web for the latest weather in Miami",
     config: makeConfig({ webSearchEnabled: true }),
   }), true);
+
+  // Event discovery belongs to Ticketmaster, not generic web search.
+  assert.equal(shouldUseWebSearch({
+    question: "What events are happening tonight in Miami?",
+    config: makeConfig({ webSearchEnabled: true }),
+  }), false);
 
   assert.equal(shouldUseWebSearch({
     question: "Explain what pay per mile means",
@@ -679,4 +688,23 @@ test("explicit memory command detection recognizes supported phrases", () => {
   assert.equal(detectExplicitMemoryCommand("Remember that I drive in Charlotte"), true);
   assert.equal(detectExplicitMemoryCommand("Forget everything"), true);
   assert.equal(detectExplicitMemoryCommand("Hello there"), false);
+});
+
+test("Free and Standard cannot reach Copilot provider; legacy route also enforces Pro", async () => {
+  const config = makeConfig();
+  const store = makeStore(config);
+  const logger = makeLogger();
+  const conversation = await store.createConversation("user-a", {});
+  let calls = 0;
+  const openaiClient = makeOpenAIClient(async () => { calls++; throw Error("must not reach provider"); });
+  for (const plan of ["free", "standard"]) {
+    const result = await processConversationAsk({ store, logger, uid: "user-a", conversationId: conversation.id, question: "Hi", config, plan, openaiClient });
+    assert.equal(result.status, 403);
+    assert.equal(result.body.code, "PRO_REQUIRED");
+    const handler = createLegacyAskHandler({ store, openaiClient, logger, hasOpenAIKey: true, config });
+    const res = makeResponseRecorder();
+    await handler({ auth: { uid: "user-a" }, subscription: { plan }, body: { prompt: "Hi" } }, res);
+    assert.equal(res.statusCode, 403);
+  }
+  assert.equal(calls, 0);
 });

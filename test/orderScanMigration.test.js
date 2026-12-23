@@ -16,10 +16,16 @@ function memoryFirestore(users) {
   } };
 }
 const paid = (plan) => ({ plan, subscriptionStatus: "active", subscriptionSource: "google-play-verified", subscriptionExpiresAt: "2027-01-01T00:00:00Z" });
+const applePaid = (plan) => ({ plan, subscriptionStatus: "active", subscriptionSource: "storekit-verified-jws", subscriptionOriginalTransactionId: "synthetic-storekit-id", subscriptionExpiresAt: "2027-01-01T00:00:00Z" });
 const offer = { foundOrder: true, platform: "Lyft", pay: 12, totalMiles: null, totalMinutes: null, pickupMiles: 2, pickupMinutes: 5, tripMiles: 4, tripMinutes: 12, pickupAddress: null, dropoffAddress: null, dataCompleteness: "complete", confidence: 0.99, explanation: "Main offer is $12", rawVisibleOfferText: "$12 • $30/hr • pickup 2 mi, 5 min; trip 4 mi, 12 min" };
 
 test("Auto Scan real HTTP route: auth, schema, pay, legs, tier limits, duplicates, refund and retry", async (t) => {
-  const firestore = memoryFirestore({ free: {}, standard: paid("standard"), pro: paid("pro"), expired: { ...paid("pro"), subscriptionExpiresAt: "2026-01-01T00:00:00Z" } });
+  const firestore = memoryFirestore({
+    free: {}, standard: paid("standard"), pro: paid("pro"), expired: { ...paid("pro"), subscriptionExpiresAt: "2026-01-01T00:00:00Z" },
+    appleStandard: applePaid("standard"), applePro: applePaid("pro"),
+    appleExpired: { ...applePaid("standard"), subscriptionExpiresAt: "2026-01-01T00:00:00Z" },
+    appleUnverified: { ...applePaid("pro"), subscriptionOriginalTransactionId: null },
+  });
   const usageStore = createOrderScanUsageStore({ firestore, admin: { firestore: { FieldValue: { serverTimestamp: () => NOW.toISOString() } } }, now: () => NOW });
   const requests = [];
   const openaiClient = { responses: { async create(request) {
@@ -65,8 +71,10 @@ test("Auto Scan real HTTP route: auth, schema, pay, legs, tier limits, duplicate
   assert.equal(nonStatus, 200); assert.equal(nonOffer.pay, null); assert.equal(nonOffer.totalMiles, null); assert.equal(nonOffer.scanCount, null);
   for (let i = 2; i <= 5; i++) assert.equal((await post("free", "offer-" + i))[0], 200);
   assert.equal((await post("free", "offer-6"))[0], 429);
-  for (const uid of ["standard", "pro", "expired"]) {
-    for (let i = 1; i <= 6; i++) assert.equal((await post(uid, "offer-" + i))[0], uid === "expired" && i === 6 ? 429 : 200);
+  for (const uid of ["standard", "pro", "expired", "appleStandard", "applePro", "appleExpired", "appleUnverified"]) {
+    const limited = ["expired", "appleExpired", "appleUnverified"].includes(uid);
+    for (let i = 1; i <= 6; i++) assert.equal((await post(uid, "offer-" + i))[0], limited && i === 6 ? 429 : 200, uid + " scan " + i);
+    assert.equal(firestore.docs.get("users/" + uid + "/dailyUsage/2026-12-23").scanCount, limited ? 5 : 6);
   }
   const [totalStatus, explicit] = await post("pro", "explicit-total");
   assert.equal(totalStatus, 200); assert.equal(explicit.totalMiles, 7); assert.equal(explicit.totalMinutes, 20);
