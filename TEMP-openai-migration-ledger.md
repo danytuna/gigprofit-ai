@@ -52,3 +52,22 @@ Dany authorized resolving the failing suite and validating via an isolated live 
 - Auto Scan: six distinct scans validated for both Google Play and verified Apple Standard/Pro fixture records; expired Apple and Apple records without original transaction ID correctly cap at five. This is not a live StoreKit restore or App Store test.
 - Generated real synthetic PNGs (pickup + trip, explicit total, and earnings-only non-offer) via `python3 test/fixtures/render_synthetic_offers.py`; no customer images. Opt-in `scripts/validate-luna-live.js --live` runs isolated synthetic API acceptance tests with a user-authorized test credential. Its no-key/no-opt-in guard exits without network usage. Live test remains pending until secure key flow is completed.
 - Full local `npm test`: 71 passed, 0 failed; `npm run lint` and syntax checks passed. No production source edits in follow-up. Production merge/deploy still requires separate authorization.
+
+
+## Live synthetic validation (2026-12-23)
+
+Dany explicitly confirmed reuse of the existing GigProfit OpenAI API credential and authorized a temporary one-shot QA service in the production project (not the public backend), followed by completion of the migration. No plaintext credential was read, printed, or copied. The test service referenced only the existing OpenAI credential and had no production database, Firebase, Plaid, or other application secret or public domain. It was pinned to validated code commit `b1a7ed38a8cf4943306383b092847ba647db3621` with restart policy NEVER and a build command running npm ci, lint, and npm test. Railway deployment `11c17af0-2a0d-48b6-a22e-fbafa32f82b2` reported SUCCESS. The logs directly confirmed all 9 synthetic live checks passed:
+
+| Test | Result | ms |
+|---|---|---:|
+| GPT-6 Luna model access | PASS | 595 |
+| Radar Chat Completions | PASS | 2206 |
+| Legacy Copilot Chat Completions | PASS | 1754 |
+| Copilot Responses with function tool | PASS | 3958 |
+| Copilot Responses with web search | PASS | 4391 |
+| Auto Scan real synthetic PNG, pickup + trip | PASS | 2045 |
+| Auto Scan real synthetic PNG, explicit total | PASS | 1641 |
+| Auto Scan non-offer and refund | PASS | 1320 |
+| Tax strict review, classification stays unconfirmed | PASS | 2758 |
+
+The VM stopped following test completion. Production backend deployment was still unchanged at `707a9257-9e17-400f-84dc-6987beda5111` when these tests completed. Individual build log lines were unavailable via the connector, so the 71/71 offline result remains the earlier documented run; the QA deployment succeeded with the configured build/test command. These are synthetic acceptance tests, not end-to-end live customer or StoreKit validation. No real customer transactions or images used.
