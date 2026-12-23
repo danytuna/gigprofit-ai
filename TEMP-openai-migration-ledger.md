@@ -71,3 +71,7 @@ Dany explicitly confirmed reuse of the existing GigProfit OpenAI API credential 
 | Tax strict review, classification stays unconfirmed | PASS | 2758 |
 
 The VM stopped following test completion. Production backend deployment was still unchanged at `707a9257-9e17-400f-84dc-6987beda5111` when these tests completed. Individual build log lines were unavailable via the connector, so the 71/71 offline result remains the earlier documented run; the QA deployment succeeded with the configured build/test command. These are synthetic acceptance tests, not end-to-end live customer or StoreKit validation. No real customer transactions or images used.
+
+## Production model override preflight (2026-12-23)
+
+The temporary QA service verified, without logging any secret, that both existing production environment overrides are `gpt-4.1-mini` and the migration resolves both to `gpt-6-luna`. One-shot deployment `8266da50-1389-4e52-8d21-35b07472a272` reported SUCCESS and printed the two sanitized model-only results. `AUTO_SCAN_VISION_MODEL` was not set in production, so its new default is Luna. The rollout will explicitly set the two existing model variables to Luna, preserving all other service configuration. Original values for both are recorded above for rollback. Dany authorized completing the migration and deployment.
