@@ -83,6 +83,21 @@ async function startServer(router) {
   };
 }
 
+
+async function awaitReview(url, reviewId, expected = "completed") {
+  const deadline = Date.now() + 5000;
+  let review;
+  do {
+    const response = await fetch(`${url}/tax/ai/reviews/${reviewId}`, { headers: { "x-user-id": "user-a" } });
+    assert.equal(response.status, 200);
+    review = (await response.json()).review;
+    if (review.status === expected) return review;
+    if (["completed", "failed", "cancelled", "paused"].includes(review.status)) break;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  } while (Date.now() < deadline);
+  assert.fail(`Expected review ${expected}; got ${review?.status}: ${review?.errorCode || ""}`);
+}
+
 async function stopServer(server) {
   await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
 }
@@ -290,7 +305,7 @@ test("AI tax config defaults to safe production-oriented values", () => {
   assert.equal(config.highConfidenceThreshold, 0.92);
   assert.equal(config.autoApplyEnabled, false);
   assert.equal(config.dailyRunLimit, 3);
-  assert.equal(config.model, "gpt-4.1-mini");
+  assert.equal(config.model, "gpt-6-luna");
 });
 
 test("AI tax review request omits unsupported responses fields for gpt-4.1-mini", () => {
@@ -418,7 +433,9 @@ test("tax center counts keep manual review, AI eligible, and saved suggestions s
     status: "processing",
     progress: {
       total: 7,
+      processed: 3,
     },
+    updatedAt: new Date().toISOString(),
     suggestions: [
       {
         transactionId: "tx-ai",
@@ -483,7 +500,7 @@ test("tax center counts keep manual review, AI eligible, and saved suggestions s
   assert.equal(counts.unreviewedTransactionCount, 4);
   assert.equal(counts.manualReviewCount, 1);
   assert.equal(counts.aiEligibleTransactionCount, 2);
-  assert.equal(counts.aiReviewProcessingCount, 7);
+  assert.equal(counts.aiReviewProcessingCount, 3);
   assert.equal(counts.aiSuggestionCount, 1);
   assert.equal(counts.unappliedAiSuggestionCount, 1);
   assert.equal(counts.confirmedBusinessCount, 1);
@@ -713,8 +730,8 @@ test("runTaxAiReview processes batches using configured limit", async () => {
   const parseCalls = [];
   const transactions = Array.from({ length: 5 }, (_, index) => ({
     id: `tx-${index + 1}`,
-    merchantName: `Merchant ${index + 1}`,
-    originalName: `Merchant ${index + 1}`,
+    merchantName: `Fictional Motor Repair ${index + 1}`,
+    originalName: `Fictional Motor Repair ${index + 1}`,
     amount: 25 + index,
     date: "2026-06-15",
     pending: false,
@@ -738,7 +755,7 @@ test("runTaxAiReview processes batches using configured limit", async () => {
             transactionId: item.id,
             classification: "business",
             deductibility: "needs_review",
-            taxCategory: "Other business expense",
+            taxCategory: "Repairs and maintenance",
             businessUsePercentage: null,
             confidence: 0.72,
             reason: "Needs quick review.",
@@ -817,7 +834,7 @@ test("invalid structured output returns a clean AI tax review error", async () =
   const fixture = createRouterFixture({
     itemsByUser: { "user-a": [makeItem("item-a", "token-a")] },
     transactionsByAccessToken: {
-      "token-a": [makeTransaction({ id: "tx-invalid", name: "Acme Services", amount: 120 })],
+      "token-a": [makeTransaction({ id: "tx-invalid", name: "Acme Motor Repair", amount: 120 })],
     },
     openaiHandler: async () => ({
       output_text: JSON.stringify({ suggestions: [{ transactionId: "tx-invalid", classification: "weird" }] }),
@@ -839,12 +856,14 @@ test("invalid structured output returns a clean AI tax review error", async () =
     });
     const reviewBody = await reviewResponse.json();
 
-    assert.equal(reviewResponse.status, 503);
-    assert.equal(reviewBody.ok, false);
-    assert.match(reviewBody.error, /AI Tax Review is temporarily unavailable/i);
+    assert.equal(reviewResponse.status, 201);
+    const failed = await awaitReview(url, reviewBody.review.id, "failed");
+    assert.equal(failed.errorCode, "INVALID_STRUCTURED_OUTPUT");
+    assert.match(failed.errorMessage, /AI Tax Review validation failed/i);
+    assert.equal(fixture.openaiCalls.length, 1);
     const serializedLogs = JSON.stringify(fixture.logger.entries);
     assert.match(serializedLogs, /validation/);
-    assert.doesNotMatch(serializedLogs, /Acme Services|120/);
+    assert.doesNotMatch(serializedLogs, /Acme Motor Repair|120/);
   } finally {
     await stopServer(server);
   }
@@ -897,7 +916,10 @@ test("AI review stores suggestions as unconfirmed and apply requires authorizati
   const fixture = createRouterFixture({
     itemsByUser: { "user-a": [makeItem("item-a", "token-a")] },
     transactionsByAccessToken: {
-      "token-a": [makeTransaction({ id: "tx-ambiguous", name: "Acme Services", amount: 120 })],
+      "token-a": [
+        makeTransaction({ id: "tx-ambiguous", name: "Acme Motor Repair", amount: 120 }),
+        makeTransaction({ id: "tx-safe-apply", name: "Fictional Brake Repair", amount: 80 }),
+      ],
     },
     openaiHandler: async () => ({
       ...makeParsedSuggestionsResponse([
@@ -905,11 +927,21 @@ test("AI review stores suggestions as unconfirmed and apply requires authorizati
             transactionId: "tx-ambiguous",
             classification: "business",
             deductibility: "needs_review",
-            taxCategory: "Other business expense",
+            taxCategory: "Repairs and maintenance",
             confidence: 0.83,
             reason: "Merchant pattern suggests a work expense.",
             requiresUserReview: true,
             flags: ["mixed_use_possible"],
+          },
+          {
+            transactionId: "tx-safe-apply",
+            classification: "business",
+            deductibility: "deductible",
+            taxCategory: "Repairs and maintenance",
+            confidence: 0.98,
+            reason: "Verified repair classification in synthetic fixture.",
+            requiresUserReview: false,
+            flags: [],
           },
         ]),
     }),
@@ -927,7 +959,7 @@ test("AI review stores suggestions as unconfirmed and apply requires authorizati
     });
     const reviewBody = await reviewResponse.json();
     assert.equal(reviewResponse.status, 201);
-    assert.equal(reviewBody.review.suggestions.length, 1);
+    assert.equal((await awaitReview(url, reviewBody.review.id)).suggestions.length, 2);
 
     const transaction = await fixture.taxStore.getTransaction("user-a", "tx-ambiguous");
     assert.equal(transaction.userConfirmed, false);
@@ -954,9 +986,15 @@ test("AI review stores suggestions as unconfirmed and apply requires authorizati
     const appliedBody = await applied.json();
     assert.equal(applied.status, 200);
     assert.equal(appliedBody.updated, 1);
+    assert.equal(appliedBody.needsReview, 1);
     const updated = await fixture.taxStore.getTransaction("user-a", "tx-ambiguous");
-    assert.equal(updated.userConfirmed, true);
-    assert.equal(updated.classificationSource, "ai_approved");
+    assert.equal(updated.userConfirmed, false);
+    assert.equal(updated.classificationSource, "ai_suggestion");
+    const safe = await fixture.taxStore.getTransaction("user-a", "tx-safe-apply");
+    assert.equal(safe.userConfirmed, true);
+    assert.equal(safe.classificationSource, "ai_approved");
+    assert.equal(safe.amount, 80);
+    assert.equal(updated.amount, 120);
   } finally {
     await stopServer(server);
   }
@@ -967,7 +1005,7 @@ test("AI review with five transactions generates saved suggestions", async () =>
     itemsByUser: { "user-a": [makeItem("item-a", "token-a")] },
     transactionsByAccessToken: {
       "token-a": Array.from({ length: 5 }, (_, index) =>
-        makeTransaction({ id: `tx-five-${index + 1}`, name: `Service ${index + 1}`, amount: 30 + index })
+        makeTransaction({ id: `tx-five-${index + 1}`, name: `Motor Repair ${index + 1}`, amount: 30 + index })
       ),
     },
     openaiHandler: async (payload) => {
@@ -977,7 +1015,7 @@ test("AI review with five transactions generates saved suggestions", async () =>
           transactionId: item.id,
           classification: "business",
           deductibility: "needs_review",
-          taxCategory: "Other business expense",
+          taxCategory: "Repairs and maintenance",
           businessUsePercentage: null,
           confidence: 0.76,
           reason: "Looks work-related but should be reviewed.",
@@ -1001,29 +1039,32 @@ test("AI review with five transactions generates saved suggestions", async () =>
     });
     const body = await response.json();
     assert.equal(response.status, 201);
-    assert.equal(body.review.suggestions.length, 5);
+    assert.equal((await awaitReview(url, body.review.id)).suggestions.length, 5);
+    assert.equal(fixture.openaiCalls.length, 3);
   } finally {
     await stopServer(server);
   }
 });
 
-test("double tap on all-mode review reuses the in-flight or completed review", async () => {
+test("double tap on all-mode review reuses the in-flight review", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
   const fixture = createRouterFixture({
     itemsByUser: { "user-a": [makeItem("item-a", "token-a")] },
     transactionsByAccessToken: {
-      "token-a": [makeTransaction({ id: "tx-double", name: "Acme Services", amount: 50 })],
+      "token-a": [makeTransaction({ id: "tx-double", name: "Acme Motor Repair", amount: 50 })],
     },
-    openaiHandler: async () => makeParsedSuggestionsResponse([{
+    openaiHandler: async () => { await gate; return makeParsedSuggestionsResponse([{
       transactionId: "tx-double",
       classification: "business",
       deductibility: "needs_review",
-      taxCategory: "Other business expense",
+      taxCategory: "Repairs and maintenance",
       businessUsePercentage: null,
       confidence: 0.74,
       reason: "Review before filing.",
       requiresUserReview: true,
       flags: [],
-    }]),
+    }]); },
   });
   const { server, url } = await startServer(fixture.router);
 
@@ -1049,7 +1090,11 @@ test("double tap on all-mode review reuses the in-flight or completed review", a
     const secondBody = await second.json();
     assert.equal(secondBody.reused, true);
     assert.equal(secondBody.review.id, firstBody.review.id);
+    release();
+    await awaitReview(url, firstBody.review.id);
+    assert.equal(fixture.openaiCalls.length, 1);
   } finally {
+    release();
     await stopServer(server);
   }
 });
@@ -1058,7 +1103,7 @@ test("apply suggestions stays unavailable when no saved suggestions exist", asyn
   const fixture = createRouterFixture({
     itemsByUser: { "user-a": [makeItem("item-a", "token-a")] },
     transactionsByAccessToken: {
-      "token-a": [makeTransaction({ id: "tx-none", name: "Ambiguous Merchant", amount: 42 })],
+      "token-a": [makeTransaction({ id: "tx-none", name: "Ambiguous Motor Repair", amount: 42 })],
     },
     openaiHandler: async () => makeParsedSuggestionsResponse([]),
   });
@@ -1075,7 +1120,7 @@ test("apply suggestions stays unavailable when no saved suggestions exist", asyn
       body: JSON.stringify({ year: 2026, mode: "all" }),
     });
     const reviewBody = await reviewResponse.json();
-    assert.equal(reviewBody.review.suggestions.length, 0);
+    assert.equal((await awaitReview(url, reviewBody.review.id)).suggestions.length, 0);
 
     const applyResponse = await fetch(`${url}/tax/ai/reviews/${reviewBody.review.id}/apply`, {
       method: "POST",
@@ -1097,7 +1142,7 @@ test("AI payload excludes access tokens and account numbers", async () => {
   const fixture = createRouterFixture({
     itemsByUser: { "user-a": [makeItem("item-a", "super-secret-access-token", { accountId: "account-7777", mask: "7777" })] },
     transactionsByAccessToken: {
-      "super-secret-access-token": [makeTransaction({ id: "tx-safe", name: "Acme Services", amount: 88 })],
+      "super-secret-access-token": [makeTransaction({ id: "tx-safe", name: "Acme Motor Repair", amount: 88 })],
     },
     openaiHandler: async () => ({
       ...makeParsedSuggestionsResponse([{
@@ -1115,7 +1160,7 @@ test("AI payload excludes access tokens and account numbers", async () => {
   const { server, url } = await startServer(fixture.router);
   try {
     await fetch(`${url}/tax/transactions?year=2026`, { headers: { "x-user-id": "user-a" } });
-    await fetch(`${url}/tax/ai/review`, {
+    const started = await fetch(`${url}/tax/ai/review`, {
       method: "POST",
       headers: {
         "x-user-id": "user-a",
@@ -1123,7 +1168,8 @@ test("AI payload excludes access tokens and account numbers", async () => {
       },
       body: JSON.stringify({ year: 2026, mode: "all" }),
     });
-
+    await awaitReview(url, (await started.json()).review.id);
+    assert.equal(fixture.openaiCalls.length, 1);
     const serialized = JSON.stringify(fixture.openaiCalls);
     assert.doesNotMatch(serialized, /super-secret-access-token|account-7777|7777/);
   } finally {

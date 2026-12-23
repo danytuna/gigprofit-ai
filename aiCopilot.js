@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { chatExplanationParams } from "./openaiModelConfig.js";
 
 const RETRY_DELAYS_MS = [500, 1000, 2000];
 const MAX_ATTEMPTS = 3;
@@ -236,9 +237,7 @@ async function requestCopilotReply({ openaiClient, payload, logger = console }) 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
       const response = await openaiClient.chat.completions.create({
-        model: "gpt-4o-mini",
-        temperature: 0.4,
-        messages,
+        ...chatExplanationParams(messages),
         stream: false,
       });
 

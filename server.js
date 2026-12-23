@@ -9,6 +9,7 @@ import { resolveEncryptionKey, encryptSecret, decryptSecret } from "./plaidCrypt
 import { createPlaidStore } from "./plaidStore.js";
 import { createPlaidRouter } from "./plaidRouter.js";
 import { createOpenAIClient } from "./aiCopilot.js";
+import { requestRadarExplanation } from "./openaiModelConfig.js";
 import { createAICopilotStore } from "./aiCopilotStore.js";
 import { buildConfigFromEnv, createAICopilotRateLimiter, createAICopilotRouter } from "./aiCopilotRouter.js";
 import { createTaxStore } from "./taxStore.js";
@@ -1059,21 +1060,14 @@ Recommendation:
 <Drive there now / Stay nearby / Maybe>
 `.trim();
 
-    const aiResponse = await client.chat.completions.create({
-      model: "gpt-4o-mini",
-      temperature: 0.3,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a concise radar copilot for Uber and Lyft drivers. Be direct and practical.",
-        },
-        { role: "user", content: aiPrompt },
-      ],
-    });
-
-    const explanation =
-      aiResponse.choices?.[0]?.message?.content ?? "No recommendation generated.";
+    const explanation = await requestRadarExplanation(client, [
+      {
+        role: "system",
+        content:
+          "You are a concise radar copilot for Uber and Lyft drivers. Be direct and practical.",
+      },
+      { role: "user", content: aiPrompt },
+    ]);
 
     res.json({
       city,

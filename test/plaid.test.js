@@ -194,6 +194,8 @@ test("plaid routes require Firebase auth", async () => {
   assert.equal(response.statusCode, 401);
   assert.deepEqual(response.body, {
     ok: false,
+    code: "AUTHENTICATION_REQUIRED",
+    error_type: "authentication_failure",
     error: "Unauthorized",
   });
 });

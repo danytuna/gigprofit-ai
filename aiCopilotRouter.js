@@ -1,3 +1,4 @@
+import { resolveOpenAIModel } from "./openaiModelConfig.js";
 import crypto from "node:crypto";
 import express from "express";
 import { resolveStoredSubscriptionPlan } from "./subscriptionPlanResolver.js";
@@ -1724,6 +1725,7 @@ function normalizeModelName(model) {
 function getModelCapabilities(model) {
   const normalized = normalizeModelName(model);
   const supportsVerbosity =
+    normalized.startsWith("gpt-6") ||
     normalized.startsWith("gpt-5") ||
     normalized.startsWith("gpt-5-mini") ||
     normalized.startsWith("gpt-5-nano");
@@ -2078,7 +2080,7 @@ function createAICopilotRateLimiter() {
 function buildConfigFromEnv(env) {
   return {
     debugEnabled: String(env.NODE_ENV || "development").toLowerCase() !== "production",
-    model: env.OPENAI_COPILOT_MODEL || "gpt-4.1-mini",
+    model: resolveOpenAIModel(env.OPENAI_COPILOT_MODEL),
     historyEnabled: parseBoolean(env.AI_HISTORY_ENABLED, true),
     memoryEnabled: parseBoolean(env.AI_MEMORY_ENABLED, true),
     webSearchEnabled: parseBoolean(env.AI_WEB_SEARCH_ENABLED, true),

@@ -1,9 +1,9 @@
 import express from "express";
 import crypto from "node:crypto";
 import { resolveStoredSubscriptionPlan } from "./subscriptionPlanResolver.js";
+import { resolveOpenAIModel, isLuna } from "./openaiModelConfig.js";
 
 const MAX_IMAGE_BASE64_LENGTH = 2_400_000;
-const MODEL = process.env.AUTO_SCAN_VISION_MODEL || "gpt-4.1-mini";
 const FREE_DAILY_LIMIT = 5;
 
 function cleanText(value, max = 500) {
@@ -12,6 +12,7 @@ function cleanText(value, max = 500) {
 }
 
 function clampNumber(value, min, max) {
+  if (value == null || value === "") return null;
   const number = Number(value);
   if (!Number.isFinite(number)) return null;
   return Math.min(max, Math.max(min, number));
@@ -98,7 +99,7 @@ export function createOrderScanUsageStore({ firestore, admin, now = () => new Da
       const userRef = firestore.collection("users").doc(uid);
       const userData = (await userRef.get()).data() || {};
       const plan = resolveStoredSubscriptionPlan(userData, now());
-      const limit = plan === "pro" ? Number.POSITIVE_INFINITY : FREE_DAILY_LIMIT;
+      const limit = plan === "free" ? FREE_DAILY_LIMIT : Number.POSITIVE_INFINITY;
       const dateKey = dateKeyForTimezone(now(), timezoneIdentifier);
       const usageRef = userRef.collection("dailyUsage").doc(dateKey);
       const screenshotRef = usageRef.collection("processedScreenshots").doc(screenshotHash);
@@ -138,6 +139,7 @@ export function createUniversalOrderScanRouter({
   hasOpenAIKey,
   usageStore,
   logger = console,
+  model = resolveOpenAIModel(process.env.AUTO_SCAN_VISION_MODEL),
 }) {
   const router = express.Router();
 
@@ -171,7 +173,8 @@ export function createUniversalOrderScanRouter({
       }
 
       screenshotHash = crypto.createHash("sha256").update(imageBase64).digest("hex");
-      uid = String(req.user?.uid || "");
+      uid = String(req.auth?.uid || "");
+      if (!uid) return res.status(401).json({ error: "Unauthorized" });
       const timezoneIdentifier = cleanText(req.body?.timezoneIdentifier || "UTC", 80);
       reservation = await usageStore.reserve({ uid, screenshotHash, timezoneIdentifier });
       if (reservation.status === "duplicate") {
@@ -213,7 +216,8 @@ Important rules:
 `;
 
       const response = await openaiClient.responses.create({
-        model: MODEL,
+        model,
+        ...(isLuna(model) ? { reasoning: { effort: "none" } } : {}),
         input: [
           {
             role: "system",
@@ -290,6 +294,9 @@ Important rules:
         max_output_tokens: 700,
       });
 
+      if (response?.status && response.status !== "completed") {
+        throw new Error("Order scan response did not complete");
+      }
       const raw = extractResponseText(response);
       const parsed = JSON.parse(raw);
       const result = normalizeExtraction(parsed);
@@ -302,7 +309,7 @@ Important rules:
       }
 
       logger.info("UNIVERSAL AI ORDER SCAN", {
-        uid: String(req.user?.uid || "").slice(0, 8),
+        uid: uid.slice(0, 8),
         foundOrder: result.foundOrder,
         platform: result.platform,
         completeness: result.dataCompleteness,
